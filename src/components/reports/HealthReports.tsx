@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { Activity, ArrowLeft, Bell, ClipboardList, RefreshCw, ShieldAlert } from "lucide-react";
+import Link from "next/link";
 import { getFirebaseIdToken } from "@/lib/firebase";
 
 type Report = {
@@ -47,7 +48,7 @@ export function HealthReports() {
     <main className="min-h-screen bg-[#070a14] text-white px-4 py-6 sm:p-10">
       <div className="max-w-6xl mx-auto space-y-6">
         <div className="flex flex-wrap justify-between items-center gap-3">
-          <a href="/" className="inline-flex items-center gap-2 text-sm text-[#abb9d5] hover:text-white min-h-11"><ArrowLeft size={17}/> Voltar ao painel</a>
+          <Link href="/" className="inline-flex items-center gap-2 text-sm text-[#abb9d5] hover:text-white min-h-11"><ArrowLeft size={17}/> Voltar ao painel</Link>
           <div className="flex gap-2 items-center">
             <label htmlFor="reports-days" className="text-xs text-[#abb9d5]">Período</label>
             <select id="reports-days" value={days} onChange={e => setDays(Number(e.target.value) as 7|30|90)}
