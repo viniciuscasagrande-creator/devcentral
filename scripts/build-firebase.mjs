@@ -307,6 +307,90 @@ const initialRecs = buildPublicRecommendations(
   safeLogs[0]?.synced_at || null
 );
 
+// Correlates open recommendations with active alerts and open tasks.
+// Runs at build time (with no private data) and is also injected into the
+// static pages via toString(), to recompute after admin sign-in.
+// Keep it plain ES5-ish: no template literals, no closures over module scope.
+function computeCorrelations(recs, alerts, tasks, opts) {
+  var withTasks = !opts || opts.withTasks !== false;
+  var limit = (opts && opts.limit) || 60;
+  var active = (alerts || []).filter(function (a) { return a.state === "active"; });
+  var open = (tasks || []).filter(function (t) { return t.status !== "done"; });
+  var out = (recs || [])
+    .filter(function (r) { return r.status !== "resolved"; })
+    .map(function (r) {
+      var matches = active.filter(function (a) {
+        return a.projectId === r.projectId && (a.title === r.title || String(a.id).includes(r.id));
+      });
+      var occurrences = matches.length
+        ? Math.max.apply(null, matches.map(function (a) { return a.occurrences || 1; }))
+        : 0;
+      var openTasks = withTasks
+        ? open.filter(function (t) {
+            return t.projectId === r.projectId && (t.recommendationId === r.id || t.title === r.title);
+          }).length
+        : 0;
+      return {
+        projectId: r.projectId || "",
+        projectName: r.projectName || "Sistema",
+        title: r.title,
+        severity: r.severity,
+        occurrences: occurrences,
+        openTasks: openTasks,
+        evidence: String(r.evidence || "").slice(0, 500),
+        recommendation:
+          occurrences >= 3
+            ? "Falha recorrente: comparar alterações e deploys recentes antes de nova tentativa."
+            : openTasks
+            ? "Já existe plano em aberto: conferir checklist e resultados antes de duplicar tarefas."
+            : r.action,
+      };
+    })
+    .filter(function (c) { return withTasks ? c.occurrences >= 2 || c.openTasks > 0 : c.occurrences >= 2; });
+  if (withTasks) {
+    out.sort(function (a, b) { return b.occurrences - a.occurrences || b.openTasks - a.openTasks; });
+  }
+  return out.slice(0, limit);
+}
+
+// Injected at the end of every static sub-page. The HTML embeds no private
+// data: this reuses the Firebase session (shared per origin with the main
+// panel), fetches /api/private-snapshot and hands it to the page's
+// window.__onPrivateData hook. Signed-out visitors see a notice instead.
+const PRIVATE_LOADER = `<div id="private-gate" role="status" style="position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:50;max-width:92vw;padding:10px 14px;border-radius:12px;background:#151d31;border:1px solid #34415e;color:#cbd5e1;font:13px Inter,system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.4)">🔒 Verificando sessão de administrador…</div>
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.1/firebase-app.js";
+import { getAuth, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.0.1/firebase-auth.js";
+const app = initializeApp({
+  apiKey: "AIzaSyCVhlowc7oxvS-idKS1XYzxocS1TJHvzRg",
+  authDomain: "devcentral-190fe.firebaseapp.com",
+  projectId: "devcentral-190fe",
+  storageBucket: "devcentral-190fe.firebasestorage.app",
+  messagingSenderId: "381168720156",
+  appId: "1:381168720156:web:b4f919374dddc3c59642d9"
+});
+const API_BASE = (location.hostname === "localhost" || location.hostname === "127.0.0.1") ? "" : "https://devcentral-api.vercel.app";
+const gate = document.getElementById("private-gate");
+const say = (html) => { if (gate) { gate.innerHTML = html; gate.style.display = "block"; } };
+onAuthStateChanged(getAuth(app), async (user) => {
+  if (!user) {
+    say('🔒 Dados privados ocultos. <a href="/" style="color:#a5b4fc">Entre como admin no painel</a> e volte a esta página.');
+    return;
+  }
+  try {
+    const token = await user.getIdToken();
+    const res = await fetch(API_BASE + "/api/private-snapshot", { headers: { Authorization: "Bearer " + token }, cache: "no-store" });
+    if (res.status === 401 || res.status === 403) { say("🚫 Esta conta não tem acesso de administrador."); return; }
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json();
+    if (typeof window.__onPrivateData === "function") window.__onPrivateData(data);
+    if (gate) gate.style.display = "none";
+  } catch {
+    say("⚠️ Não foi possível carregar os dados privados. Tente recarregar a página.");
+  }
+});
+</script>`;
+
 // Sincroniza e carrega operational_alerts no Neon PostgreSQL
 await sql`
   CREATE TABLE IF NOT EXISTS operational_alerts (
@@ -495,6 +579,16 @@ await sql`
     last_sync_at = EXCLUDED.last_sync_at,
     recorded_at = NOW()
 `;
+
+// Everything below builds public static HTML. The real tasks, alerts,
+// analyses, proposals and audit rows were only needed for the counts and the
+// daily health row above; pages load them from /api/private-snapshot after
+// admin sign-in.
+initialTasks = [];
+initialAlerts.length = 0;
+initialMaintAnalyses.length = 0;
+initialProposals.length = 0;
+initialAudit.length = 0;
 
 const healthHistoryRows = await sql`
   SELECT day::text AS day, projects, deploy_failures, critical_alerts, active_alerts, pending_tasks, recorded_at
@@ -2911,8 +3005,14 @@ function renderReport(data, days) {
 const sel = document.getElementById("reports-days");
 sel.onchange = () => renderReport(SNAPSHOT, Number(sel.value));
 document.getElementById("btn-reload").onclick = () => renderReport(SNAPSHOT, Number(sel.value));
+window.__onPrivateData = (d) => {
+  SNAPSHOT.alerts = (d.alerts || []).filter(a => a.state === "active").slice(0, 12);
+  SNAPSHOT.tasks = (d.tasks || []).filter(t => t.status !== "done").slice(0, 12);
+  renderReport(SNAPSHOT, Number(sel.value));
+};
 renderReport(SNAPSHOT, 30);
 </script>
+${PRIVATE_LOADER}
 </body>
 </html>`;
 }
@@ -3021,9 +3121,9 @@ body{margin:0;background:#070a14;color:#fff;font-family:Inter,system-ui,-apple-s
 </main>
 <script>
 const RECS = ${JSON.stringify(initialRecs).replace(/</g, "\\u003c")};
-const ALERTS = ${JSON.stringify(initialAlerts).replace(/</g, "\\u003c")};
+let ALERTS = [];
 const PROJS = ${JSON.stringify(projOptions).replace(/</g, "\\u003c")};
-const NEON_HISTORY = ${JSON.stringify(initialMaintAnalyses).replace(/</g, "\\u003c")};
+let NEON_HISTORY = [];
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const PAGE_SIZE = 10;
 let localHist = JSON.parse(localStorage.getItem("devcentral_maint_history_v3") || "[]");
@@ -3225,8 +3325,15 @@ document.getElementById("btn-hist").onclick = () => {
   histOpen = !histOpen;
   renderHistory();
 };
+window.__onPrivateData = (d) => {
+  ALERTS = Array.isArray(d.alerts) ? d.alerts : [];
+  NEON_HISTORY = Array.isArray(d.maintAnalyses) ? d.maintAnalyses : [];
+  history = mergeHistory(localHist, NEON_HISTORY);
+  renderHistory();
+};
 renderHistory();
 </script>
+${PRIVATE_LOADER}
 </body>
 </html>`;
 }
@@ -3235,37 +3342,7 @@ fs.mkdirSync("firebase-dist/assistente", { recursive: true });
 fs.writeFileSync("firebase-dist/assistente/index.html", buildAssistantHtml(), "utf-8");
 
 function buildOperationsHtml() {
-  const activeAlerts = initialAlerts.filter((a) => a.state === "active");
-  const openTasksList = initialTasks.filter((t) => t.status !== "done");
-  const correlations = initialRecs
-    .filter((r) => r.status !== "resolved")
-    .map((r) => {
-      const matches = activeAlerts.filter(
-        (a) => a.projectId === r.projectId && (a.title === r.title || a.id.includes(r.id))
-      );
-      const occurrences = matches.length ? Math.max(...matches.map((a) => a.occurrences || 1)) : 0;
-      const openTasks = openTasksList.filter(
-        (t) => t.projectId === r.projectId && (t.recommendationId === r.id || t.title === r.title)
-      ).length;
-      return {
-        projectId: r.projectId || "",
-        projectName: r.projectName || "Sistema",
-        title: r.title,
-        severity: r.severity,
-        occurrences,
-        openTasks,
-        evidence: String(r.evidence || "").slice(0, 500),
-        recommendation:
-          occurrences >= 3
-            ? "Falha recorrente: comparar alterações e deploys recentes antes de nova tentativa."
-            : openTasks
-            ? "Já existe plano em aberto: conferir checklist e resultados antes de duplicar tarefas."
-            : r.action,
-      };
-    })
-    .filter((c) => c.occurrences >= 2 || c.openTasks > 0)
-    .sort((a, b) => b.occurrences - a.occurrences || b.openTasks - a.openTasks)
-    .slice(0, 60);
+  const correlations = computeCorrelations(initialRecs, initialAlerts, initialTasks, { limit: 60 });
 
   const projList = safeRows.map((p) => ({
     id: p.id,
@@ -3358,9 +3435,11 @@ body{margin:0;background:#070a14;color:#fff;font-family:Inter,system-ui,-apple-s
 </main>
 <script>
 const PROJS = ${JSON.stringify(projList).replace(/</g, "\\u003c")};
-const CORRS = ${JSON.stringify(correlations).replace(/</g, "\\u003c")};
-let proposals = ${JSON.stringify(initialProposals).replace(/</g, "\\u003c")};
-let auditLogs = ${JSON.stringify(initialAudit).replace(/</g, "\\u003c")};
+const RECS = ${JSON.stringify(initialRecs).replace(/</g, "\\u003c")};
+let CORRS = ${JSON.stringify(correlations).replace(/</g, "\\u003c")};
+let proposals = [];
+let auditLogs = [];
+${computeCorrelations.toString()}
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
 function showNotice(msg) {
@@ -3478,8 +3557,15 @@ document.getElementById("op-pr-form").onsubmit = (e) => {
   renderOperations();
 };
 if (PROJS[0]) document.getElementById("op-proj").value = PROJS[0].id;
+window.__onPrivateData = (d) => {
+  proposals = Array.isArray(d.proposals) ? d.proposals : [];
+  auditLogs = Array.isArray(d.audit) ? d.audit : [];
+  CORRS = computeCorrelations(RECS, d.alerts, d.tasks, { limit: 60 });
+  renderOperations();
+};
 renderOperations();
 </script>
+${PRIVATE_LOADER}
 </body>
 </html>`;
 }
@@ -3488,35 +3574,7 @@ fs.mkdirSync("firebase-dist/operacoes", { recursive: true });
 fs.writeFileSync("firebase-dist/operacoes/index.html", buildOperationsHtml(), "utf-8");
 
 function buildCentral4Html() {
-  const activeAlerts = initialAlerts.filter((a) => a.state === "active");
-  const openTasksList = initialTasks.filter((t) => t.status !== "done");
-  const correlations = initialRecs
-    .filter((r) => r.status !== "resolved")
-    .map((r) => {
-      const matches = activeAlerts.filter(
-        (a) => a.projectId === r.projectId && (a.title === r.title || a.id.includes(r.id))
-      );
-      const occurrences = matches.length ? Math.max(...matches.map((a) => a.occurrences || 1)) : 0;
-      const openTasks = openTasksList.filter(
-        (t) => t.projectId === r.projectId && (t.recommendationId === r.id || t.title === r.title)
-      ).length;
-      return {
-        projectName: r.projectName || "Sistema",
-        title: r.title,
-        severity: r.severity,
-        occurrences,
-        openTasks,
-        recommendation:
-          occurrences >= 3
-            ? "Falha recorrente: comparar alterações e deploys recentes antes de nova tentativa."
-            : openTasks
-            ? "Já existe plano em aberto: conferir checklist e resultados antes de duplicar tarefas."
-            : r.action,
-      };
-    })
-    .filter((c) => c.occurrences >= 2 || c.openTasks > 0)
-    .sort((a, b) => b.occurrences - a.occurrences || b.openTasks - a.openTasks)
-    .slice(0, 8);
+  const correlations = computeCorrelations(initialRecs, initialAlerts, initialTasks, { limit: 8 });
 
   const overviewPayload = {
     projects: safeRows.map((p) => ({
@@ -3615,8 +3673,10 @@ body{margin:0;background:#070a14;color:#f1f5f9;font-family:Inter,system-ui,-appl
 </main>
 <script>
 const OVERVIEW = ${JSON.stringify(overviewPayload).replace(/</g, "\\u003c")};
-const ALERTS = ${JSON.stringify(activeAlerts).replace(/</g, "\\u003c")};
-const TASKS = ${JSON.stringify(openTasksList).replace(/</g, "\\u003c")};
+const RECS = ${JSON.stringify(initialRecs).replace(/</g, "\\u003c")};
+let ALERTS = [];
+let TASKS = [];
+${computeCorrelations.toString()}
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 let curTab = "health";
 let selected = OVERVIEW.projects[0]?.id || "";
@@ -3884,8 +3944,15 @@ document.getElementById("v4-proj").onchange = e => {
   prRes = null;
   render();
 };
+window.__onPrivateData = (d) => {
+  ALERTS = (d.alerts || []).filter(a => a.state === "active");
+  TASKS = (d.tasks || []).filter(t => t.status !== "done");
+  OVERVIEW.correlations = computeCorrelations(RECS, d.alerts, d.tasks, { limit: 8 });
+  render();
+};
 render();
 </script>
+${PRIVATE_LOADER}
 </body>
 </html>`;
 }
@@ -3897,38 +3964,10 @@ await sql`CREATE TABLE IF NOT EXISTS copilot_v41_messages (
   id TEXT PRIMARY KEY, project_id TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('user','assistant')),
   content TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 )`;
-const v41MsgRows = await sql`SELECT id, project_id, role, content, created_at FROM copilot_v41_messages ORDER BY created_at ASC LIMIT 120`;
-const initialV41Messages = v41MsgRows.map((r) => ({
-  id: String(r.id),
-  projectId: String(r.project_id),
-  role: String(r.role) === "user" ? "user" : "assistant",
-  content: String(r.content),
-  createdAt: new Date(String(r.created_at)).toISOString(),
-}));
+// Copilot messages are private: /central-41 loads them from /api/private-snapshot.
 
 function buildCentral41Html() {
-  const activeAlerts = initialAlerts.filter((a) => a.state === "active");
-  const openTasksList = initialTasks.filter((t) => t.status !== "done");
-  const correlations = initialRecs
-    .filter((r) => r.status !== "resolved")
-    .map((r) => {
-      const matches = activeAlerts.filter(
-        (a) => a.projectId === r.projectId && (a.title === r.title || a.id.includes(r.id))
-      );
-      const occurrences = matches.length ? Math.max(...matches.map((a) => a.occurrences || 1)) : 0;
-      return {
-        projectId: r.projectId || "",
-        projectName: r.projectName || "Sistema",
-        title: r.title,
-        occurrences,
-        recommendation:
-          occurrences >= 3
-            ? "Falha recorrente: comparar alterações e deploys recentes antes de nova tentativa."
-            : r.action,
-      };
-    })
-    .filter((c) => c.occurrences >= 2)
-    .slice(0, 12);
+  const correlations = computeCorrelations(initialRecs, initialAlerts, initialTasks, { limit: 12, withTasks: false });
 
   const projectsList = safeRows.map((p) => ({
     id: p.id,
@@ -4002,11 +4041,12 @@ body{margin:0;background:#070a14;color:#fff;font-family:Inter,system-ui,-apple-s
 <script>
 const PROJS = ${JSON.stringify(projectsList).replace(/</g, "\\u003c")};
 const RECS = ${JSON.stringify(initialRecs).replace(/</g, "\\u003c")};
-const ALERTS = ${JSON.stringify(activeAlerts).replace(/</g, "\\u003c")};
-const TASKS = ${JSON.stringify(openTasksList).replace(/</g, "\\u003c")};
-const CORRS = ${JSON.stringify(correlations).replace(/</g, "\\u003c")};
-const PRIOR = ${JSON.stringify(initialMaintAnalyses).replace(/</g, "\\u003c")};
-let allMsgs = ${JSON.stringify(initialV41Messages).replace(/</g, "\\u003c")};
+let ALERTS = [];
+let TASKS = [];
+let CORRS = ${JSON.stringify(correlations).replace(/</g, "\\u003c")};
+let PRIOR = [];
+let allMsgs = [];
+${computeCorrelations.toString()}
 try {
   const localM = JSON.parse(localStorage.getItem("devcentral_v41_chat") || "[]");
   if (Array.isArray(localM) && localM.length) {
@@ -4216,8 +4256,19 @@ document.getElementById("v41-proj").onchange = e => {
   setFeedback("", "");
   render();
 };
+window.__onPrivateData = (d) => {
+  ALERTS = (d.alerts || []).filter(a => a.state === "active");
+  TASKS = (d.tasks || []).filter(t => t.status !== "done");
+  CORRS = computeCorrelations(RECS, d.alerts, d.tasks, { limit: 12, withTasks: false });
+  PRIOR = Array.isArray(d.maintAnalyses) ? d.maintAnalyses : [];
+  const seen = new Set(allMsgs.map(m => m.id));
+  for (const m of d.v41Messages || []) if (m && m.id && !seen.has(m.id)) allMsgs.push(m);
+  allMsgs.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+  render();
+};
 render();
 </script>
+${PRIVATE_LOADER}
 </body>
 </html>`;
 }
