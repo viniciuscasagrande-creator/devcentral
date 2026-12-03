@@ -20,11 +20,10 @@ function validKey(provided: string, expected: string): boolean {
 }
 
 export async function GET(req: NextRequest) {
-  const hasAuthHeader = Boolean(req.headers.get("authorization"));
-  if (hasAuthHeader) {
-    const denied = await requireAdmin(req);
-    if (denied) return denied;
-  }
+  // Always admin-only: logs carry raw error details and integration status.
+  // Signed-out visitors use /api/public, which returns a sanitized subset.
+  const denied = await requireAdmin(req);
+  if (denied) return denied;
   try {
     const [logs, lastSync] = await Promise.all([
       listSyncLogs(15),

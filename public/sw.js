@@ -1,4 +1,4 @@
-const CACHE_NAME = "devcentral-shell-v15";
+const CACHE_NAME = "devcentral-shell-v16";
 const STATIC_ASSETS = [
   "/",
   "/manifest.json",

@@ -1,8 +1,5 @@
-import dns from "node:dns";
 import { createVerify } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
-
-dns.setDefaultResultOrder("ipv4first");
 
 const FIREBASE_PROJECT_ID =
   process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || "devcentral-190fe";
@@ -86,10 +83,24 @@ export async function verifyFirebaseIdToken(
   };
 }
 
+// Fallback only while DEVCENTRAL_ADMIN_EMAILS is not set in the environment.
+// Once it is set in production, these defaults are ignored and can be removed.
 const DEFAULT_ADMIN_EMAILS = [
   "develop.diskingressos@gmail.com",
   "vinicius.casagrande@diskingressos.com.br",
 ];
+
+function configuredAdminEmails(): string[] {
+  const parse = (v?: string) =>
+    (v || "")
+      .split(",")
+      .map((e) => e.trim().toLowerCase())
+      .filter(Boolean);
+  const list = parse(process.env.DEVCENTRAL_ADMIN_EMAILS);
+  const base = list.length > 0 ? list : DEFAULT_ADMIN_EMAILS;
+  // Legacy single-email variable stays additive, as before.
+  return [...parse(process.env.DEVCENTRAL_ADMIN_EMAIL), ...base];
+}
 
 export async function requireAdmin(
   req: NextRequest
@@ -125,10 +136,7 @@ export async function requireAdmin(
     return null;
   }
 
-  const customEmail = process.env.DEVCENTRAL_ADMIN_EMAIL?.trim().toLowerCase();
-  const allowedEmails = customEmail
-    ? [customEmail, ...DEFAULT_ADMIN_EMAILS]
-    : DEFAULT_ADMIN_EMAILS;
+  const allowedEmails = configuredAdminEmails();
 
   if (
     user.email &&

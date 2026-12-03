@@ -98,7 +98,18 @@ const safeRows = rows.map((p) => ({
   is_pinned: Boolean(p.is_pinned),
   tags: Array.isArray(p.tags) ? p.tags : [],
   vercel_accounts: Array.isArray(p.vercel_accounts) ? p.vercel_accounts : [],
-  deployments: Array.isArray(p.deployments) ? p.deployments : [],
+  // Public snapshot: URL, account and status only, no Vercel project IDs.
+  deployments: Array.isArray(p.deployments)
+    ? p.deployments
+        .filter((d) => d && d.url)
+        .map((d) => ({
+          account: String(d.account || ""),
+          sourceKey: String(d.sourceKey || ""),
+          url: String(d.url),
+          vercelProjectId: "",
+          status: d.status ? String(d.status) : undefined,
+        }))
+    : [],
   last_deploy_status: p.last_deploy_status || "",
   last_commit_at: p.last_commit_at
     ? new Date(p.last_commit_at).toISOString()
@@ -114,7 +125,8 @@ const safeLogs = syncLogs.map((l) => ({
     ? new Date(l.synced_at).toISOString()
     : new Date().toISOString(),
   status: String(l.status || "success"),
-  details: String(l.details || ""),
+  // Raw sync errors may echo external API messages: never in the public bundle.
+  details: "",
   github_count: Number(l.github_count || 0),
   gitlab_count: Number(l.gitlab_count || 0),
   vercel1_count: Number(l.vercel1_count || 0),
@@ -1004,7 +1016,7 @@ a{color:inherit;text-decoration:none}
         </div>
         <div style="position:relative">
           <button class="circle-btn" id="alerts-bell-btn" onclick="window.__toggleAlertsBell()" aria-label="Alertas operacionais" aria-haspopup="dialog" title="Central de Alertas Operacionais">
-            🔔<span id="alerts-unread-badge" style="position:absolute;top:-4px;right:-4px;min-width:19px;height:19px;padding:0 4px;border-radius:99px;background:#ef4444;color:#fff;font-size:10px;font-weight:800;display:${initialUnreadAlerts > 0 ? "grid" : "none"};place-items:center;border:2px solid #101729">${initialUnreadAlerts > 99 ? "99+" : initialUnreadAlerts}</span>
+            🔔<span id="alerts-unread-badge" style="position:absolute;top:-4px;right:-4px;min-width:19px;height:19px;padding:0 4px;border-radius:99px;background:#ef4444;color:#fff;font-size:10px;font-weight:800;display:none;place-items:center;border:2px solid #101729">0</span>
           </button>
           <div id="alerts-bell-backdrop" onclick="window.__closeAlertsBell()" style="display:none;position:fixed;inset:0;z-index:90;background:rgba(0,0,0,0.28)"></div>
           <section id="alerts-bell-panel" role="dialog" aria-label="Central de alertas operacionais" style="display:none;position:fixed;left:12px;right:12px;top:64px;z-index:95;max-height:75dvh;overflow-y:auto;border-radius:16px;border:1px solid #354366;background:#0c1425;padding:12px;box-shadow:0 24px 60px rgba(0,0,0,0.75);max-width:390px;margin-left:auto">
@@ -1313,8 +1325,9 @@ ${preRenderedCardsHtml}
 const INITIAL_PROJECTS = ${JSON.stringify(safeRows).replace(/</g, "\\u003c")};
 const INITIAL_RECS = ${JSON.stringify(initialRecs).replace(/</g, "\\u003c")};
 const INITIAL_LOGS = ${JSON.stringify(safeLogs).replace(/</g, "\\u003c")};
-const INITIAL_TASKS = ${JSON.stringify(initialTasks).replace(/</g, "\\u003c")};
-const INITIAL_ALERTS = ${JSON.stringify(initialAlerts).replace(/</g, "\\u003c")};
+// Tasks and alerts are private: loaded from the API after admin sign-in.
+const INITIAL_TASKS = [];
+const INITIAL_ALERTS = [];
 const DEFAULT_TAB = ${JSON.stringify(defaultTab)};
 
 let projects = INITIAL_PROJECTS;
@@ -2575,6 +2588,17 @@ window.__setAuthedData = (projList, telPayload, logsList) => {
   }
   render();
 };
+window.__setPrivateExtras = (taskList, alertList) => {
+  if (Array.isArray(taskList)) {
+    tasks = taskList;
+    try { localStorage.setItem("devcentral_tasks_v3", JSON.stringify(tasks)); } catch {}
+  }
+  if (Array.isArray(alertList)) {
+    opAlerts = alertList;
+    renderAlertsBell();
+  }
+  render();
+};
 </script>
 
 <script type="module">
@@ -2615,15 +2639,27 @@ async function loadPrivateData(user) {
   try {
     const token = await user.getIdToken();
     window.__authedToken = token;
-    const [projRes, telRes] = await Promise.all([
-      fetch(window.__apiUrl("/api/projects"), { headers: { Authorization: "Bearer " + token }, cache: "no-store" }).catch(() => null),
-      fetch(window.__apiUrl("/api/telemetry"), { headers: { Authorization: "Bearer " + token }, cache: "no-store" }).catch(() => null),
+    const authed = (p) =>
+      fetch(window.__apiUrl(p), { headers: { Authorization: "Bearer " + token }, cache: "no-store" }).catch(() => null);
+    const readJson = async (res) => {
+      const ct = res?.headers?.get("content-type") || "";
+      return res && res.ok && ct.includes("application/json") ? await res.json() : null;
+    };
+    const [projRes, telRes, syncRes, tasksRes, alertsRes] = await Promise.all([
+      authed("/api/projects"),
+      authed("/api/telemetry"),
+      authed("/api/sync"),
+      authed("/api/tasks"),
+      authed("/api/alerts"),
     ]);
-    const projCt = projRes?.headers?.get("content-type") || "";
-    const telCt = telRes?.headers?.get("content-type") || "";
-    const projData = projRes && projRes.ok && projCt.includes("application/json") ? await projRes.json() : null;
-    const telData = telRes && telRes.ok && telCt.includes("application/json") ? await telRes.json() : null;
-    window.__setAuthedData(projData?.projects, telData, projData?.lastSync ? [projData.lastSync] : null);
+    const [projData, telData, syncData, tasksData, alertsData] = await Promise.all(
+      [projRes, telRes, syncRes, tasksRes, alertsRes].map(readJson)
+    );
+    const logs = Array.isArray(syncData?.logs) && syncData.logs.length > 0
+      ? syncData.logs
+      : projData?.lastSync ? [projData.lastSync] : null;
+    window.__setAuthedData(projData?.projects, telData, logs);
+    window.__setPrivateExtras(tasksData?.tasks, alertsData?.alerts);
     if (!projData) {
       await loadPublicData();
     }
@@ -2636,8 +2672,10 @@ onAuthStateChanged(auth, (user) => {
   if (user) {
     loginBtn.textContent = "🟢 " + (user.email || "Admin") + " (Sair)";
     userBox.style.display = "block";
-    userBox.innerHTML = '<div style="color:#fff;font-weight:700;margin-bottom:3px">Admin: ' + (user.email || "") + '</div>' +
-      '<div style="background:#070a14;padding:3px 6px;border-radius:6px;border:1px solid #1e293b;color:#a5b4fc;font-family:monospace;font-size:9.5px;word-break:break-all">UID: ' + user.uid + '</div>';
+    userBox.innerHTML = '<div style="color:#fff;font-weight:700;margin-bottom:3px"></div>' +
+      '<div style="background:#070a14;padding:3px 6px;border-radius:6px;border:1px solid #1e293b;color:#a5b4fc;font-family:monospace;font-size:9.5px;word-break:break-all"></div>';
+    userBox.children[0].textContent = "Admin: " + (user.email || "");
+    userBox.children[1].textContent = "UID: " + user.uid;
     loadPrivateData(user);
   } else {
     window.__authedToken = null;

@@ -32,14 +32,16 @@ export async function GET() {
       visibility: "public",
       is_pinned: Boolean(p.is_pinned),
       tags: Array.isArray(p.tags) ? p.tags : [],
-      vercel_accounts: [],
-      // Only the public URL and status: no Vercel project IDs or account names.
+      vercel_accounts: Array.isArray(p.vercel_accounts)
+        ? p.vercel_accounts
+        : [],
+      // Public URL, account and status only: no Vercel project IDs.
       deployments: Array.isArray(p.deployments)
         ? p.deployments
             .filter((d: any) => d && typeof d.url === "string" && d.url)
             .map((d: any) => ({
-              account: "",
-              sourceKey: "",
+              account: String(d.account || ""),
+              sourceKey: String(d.sourceKey || ""),
               url: String(d.url),
               vercelProjectId: "",
               status: d.status ? String(d.status) : undefined,
