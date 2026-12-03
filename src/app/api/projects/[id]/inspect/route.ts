@@ -234,8 +234,13 @@ export async function GET(
   const v1Token =
     process.env.VERCEL_TOKEN_1?.trim() || process.env.VERCEL_TOKEN?.trim() || "";
   const v1Name = process.env.VERCEL_ACCOUNT_1_NAME?.trim() || "Vercel 1";
+  const v1Team =
+    process.env.VERCEL_TEAM_ID_1?.trim() ||
+    process.env.VERCEL_TEAM_ID?.trim() ||
+    "";
   const v2Token = process.env.VERCEL_TOKEN_2?.trim() || "";
   const v2Name = process.env.VERCEL_ACCOUNT_2_NAME?.trim() || "Vercel 2";
+  const v2Team = process.env.VERCEL_TEAM_ID_2?.trim() || "";
 
   const candidateLinks =
     project.deployments && project.deployments.length > 0
@@ -258,12 +263,17 @@ export async function GET(
     const isV1 =
       link.sourceKey === "vercel1" || link.account === v1Name;
     const token = isV1 ? v1Token : v2Token;
+    const teamId = isV1 ? v1Team : v2Team;
+    const teamQuery =
+      teamId && teamId.startsWith("team_")
+        ? `&teamId=${encodeURIComponent(teamId)}`
+        : "";
     const accountLabel = link.account || (isV1 ? v1Name : v2Name);
     if (!token || !link.vercelProjectId) continue;
 
     try {
       const depRes = await fetch(
-        `https://api.vercel.com/v6/deployments?projectId=${encodeURIComponent(link.vercelProjectId)}&limit=5`,
+        `https://api.vercel.com/v6/deployments?projectId=${encodeURIComponent(link.vercelProjectId)}&limit=5${teamQuery}`,
         {
           headers: { Authorization: `Bearer ${token}` },
           cache: "no-store",
@@ -311,7 +321,7 @@ export async function GET(
         if (latestId) {
           try {
             const evRes = await fetch(
-              `https://api.vercel.com/v2/deployments/${encodeURIComponent(latestId)}/events?limit=25`,
+              `https://api.vercel.com/v2/deployments/${encodeURIComponent(latestId)}/events?limit=25${teamQuery}`,
               {
                 headers: { Authorization: `Bearer ${token}` },
                 cache: "no-store",

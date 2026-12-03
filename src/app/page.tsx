@@ -159,16 +159,25 @@ export default function DevCentralDashboard() {
   const loadProjects = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await authedFetch("/api/projects?includeHidden=true", {
-        cache: "no-store",
-      });
+      let res: Response;
+      if (signedUser) {
+        res = await authedFetch("/api/projects?includeHidden=true", {
+          cache: "no-store",
+        });
+      } else {
+        res = await fetch("/api/public", { cache: "no-store" });
+      }
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.error || "Falha ao carregar projetos");
       }
       setProjects(data.projects || []);
       setLastSync(data.lastSync || null);
+      if (Array.isArray(data.logs)) {
+        setActivityLogs(data.logs);
+      }
       setIntegrationStatus(data.integrationStatus || null);
+      setBanner(null);
     } catch (err: any) {
       setBanner({
         type: "error",
@@ -177,7 +186,7 @@ export default function DevCentralDashboard() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [signedUser]);
 
   const loadActivity = useCallback(async () => {
     try {

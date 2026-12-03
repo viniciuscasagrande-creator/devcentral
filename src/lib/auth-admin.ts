@@ -1,5 +1,8 @@
+import dns from "node:dns";
 import { createVerify } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
+
+dns.setDefaultResultOrder("ipv4first");
 
 const FIREBASE_PROJECT_ID =
   process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || "devcentral-190fe";

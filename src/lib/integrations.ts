@@ -734,7 +734,7 @@ export async function runFullSync() {
       repo_url: "",
       deploy_url: vp.deployUrl,
       state: vp.deployUrl ? "online" : "dev",
-      visibility: vp.deployUrl ? "public" : "private",
+      visibility: "private",
       default_branch: "main",
       stars: 0,
       forks: 0,

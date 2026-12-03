@@ -1344,6 +1344,9 @@ try {
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const API_BASE = (location.hostname === "localhost" || location.hostname === "127.0.0.1") ? "" : "https://devcentral-api.vercel.app";
+const apiUrl = (p) => API_BASE + p;
+window.__apiUrl = apiUrl;
 
 window.addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
@@ -1482,7 +1485,7 @@ window.__toggleAlertsBell = async () => {
   if ($("alerts-bell-backdrop")) $("alerts-bell-backdrop").style.display = alertsOpen ? "block" : "none";
   if (alertsOpen && window.__authedToken) {
     try {
-      const res = await fetch("/api/alerts", { headers: { Authorization: "Bearer " + window.__authedToken }, cache: "no-store" });
+      const res = await fetch(apiUrl("/api/alerts"), { headers: { Authorization: "Bearer " + window.__authedToken }, cache: "no-store" });
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data.alerts)) opAlerts = data.alerts;
@@ -1503,8 +1506,8 @@ window.__scanAlertsNow = async () => {
   if (btn) btn.textContent = "⏳";
   if (window.__authedToken) {
     try {
-      await fetch("/api/alerts", { method: "POST", headers: { Authorization: "Bearer " + window.__authedToken } });
-      const res = await fetch("/api/alerts", { headers: { Authorization: "Bearer " + window.__authedToken }, cache: "no-store" });
+      await fetch(apiUrl("/api/alerts"), { method: "POST", headers: { Authorization: "Bearer " + window.__authedToken } });
+      const res = await fetch(apiUrl("/api/alerts"), { headers: { Authorization: "Bearer " + window.__authedToken }, cache: "no-store" });
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data.alerts)) opAlerts = data.alerts;
@@ -1558,7 +1561,7 @@ window.__markAlertRead = async (id) => {
   renderAlertsBell();
   if (window.__authedToken) {
     try {
-      await fetch("/api/alerts", {
+      await fetch(apiUrl("/api/alerts"), {
         method: "PATCH",
         headers: { "Content-Type": "application/json", Authorization: "Bearer " + window.__authedToken },
         body: JSON.stringify({ id })
@@ -2186,7 +2189,7 @@ window.__convertRecToTask = async (recId) => {
   try { localStorage.setItem("devcentral_tasks_v3", JSON.stringify(tasks)); } catch {}
   if (window.__authedToken) {
     try {
-      await fetch("/api/tasks", {
+      await fetch(apiUrl("/api/tasks"), {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: "Bearer " + window.__authedToken },
         body: JSON.stringify(newTask)
@@ -2301,7 +2304,7 @@ window.__addTaskFromModal = async (projectId) => {
   try { localStorage.setItem("devcentral_tasks_v3", JSON.stringify(tasks)); } catch {}
   if (window.__authedToken) {
     try {
-      await fetch("/api/tasks", {
+      await fetch(apiUrl("/api/tasks"), {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: "Bearer " + window.__authedToken },
         body: JSON.stringify(newTask)
@@ -2481,7 +2484,7 @@ window.__setRecStatus = async (id, status, verifiedOverride) => {
   render();
   if (window.__authedToken) {
     try {
-      await fetch("/api/telemetry", {
+      await fetch(apiUrl("/api/telemetry"), {
         method: "PATCH",
         headers: {
           "Content-Type": "application/json",
@@ -2545,13 +2548,30 @@ if ("serviceWorker" in navigator) {
 }
 
 window.__currentProjects = projects;
-window.__setAuthedData = (projList, telPayload) => {
+window.__setAuthedData = (projList, telPayload, logsList) => {
   if (Array.isArray(projList) && projList.length > 0) {
     projects = projList;
     window.__currentProjects = projects;
   }
   if (telPayload && Array.isArray(telPayload.recommendations)) {
     recommendations = telPayload.recommendations;
+  }
+  if (Array.isArray(logsList) && logsList.length > 0) {
+    syncLogs = logsList.map((l) => ({
+      id: Number(l.id || 0),
+      synced_at: l.synced_at || new Date().toISOString(),
+      status: String(l.status || "success"),
+      details: String(l.details || ""),
+      github_count: Number(l.github_count || 0),
+      gitlab_count: Number(l.gitlab_count || 0),
+      vercel1_count: Number(l.vercel1_count || 0),
+      vercel2_count: Number(l.vercel2_count || 0),
+      total_projects:
+        Number(l.github_count || 0) +
+        Number(l.gitlab_count || 0) +
+        Number(l.vercel1_count || 0) +
+        Number(l.vercel2_count || 0),
+    }));
   }
   render();
 };
@@ -2580,18 +2600,36 @@ const loginBtn = document.getElementById("login-btn");
 const syncBtn = document.getElementById("sync-btn");
 const userBox = document.getElementById("auth-user-box");
 
+async function loadPublicData() {
+  try {
+    const res = await fetch(window.__apiUrl("/api/public"), { cache: "no-store" });
+    const ct = res.headers.get("content-type") || "";
+    if (res.ok && ct.includes("application/json")) {
+      const data = await res.json();
+      window.__setAuthedData(data?.projects, null, data?.logs);
+    }
+  } catch {}
+}
+
 async function loadPrivateData(user) {
   try {
     const token = await user.getIdToken();
     window.__authedToken = token;
     const [projRes, telRes] = await Promise.all([
-      fetch("/api/projects", { headers: { Authorization: "Bearer " + token } }).catch(() => null),
-      fetch("/api/telemetry", { headers: { Authorization: "Bearer " + token } }).catch(() => null),
+      fetch(window.__apiUrl("/api/projects"), { headers: { Authorization: "Bearer " + token }, cache: "no-store" }).catch(() => null),
+      fetch(window.__apiUrl("/api/telemetry"), { headers: { Authorization: "Bearer " + token }, cache: "no-store" }).catch(() => null),
     ]);
-    const projData = projRes && projRes.ok ? await projRes.json() : null;
-    const telData = telRes && telRes.ok ? await telRes.json() : null;
-    window.__setAuthedData(projData?.projects, telData);
-  } catch {}
+    const projCt = projRes?.headers?.get("content-type") || "";
+    const telCt = telRes?.headers?.get("content-type") || "";
+    const projData = projRes && projRes.ok && projCt.includes("application/json") ? await projRes.json() : null;
+    const telData = telRes && telRes.ok && telCt.includes("application/json") ? await telRes.json() : null;
+    window.__setAuthedData(projData?.projects, telData, projData?.lastSync ? [projData.lastSync] : null);
+    if (!projData) {
+      await loadPublicData();
+    }
+  } catch {
+    await loadPublicData();
+  }
 }
 
 onAuthStateChanged(auth, (user) => {
@@ -2605,6 +2643,7 @@ onAuthStateChanged(auth, (user) => {
     window.__authedToken = null;
     loginBtn.textContent = "🔒 Entrar com Google (Admin)";
     userBox.style.display = "none";
+    loadPublicData();
   }
 });
 
@@ -2626,125 +2665,64 @@ loginBtn.onclick = async () => {
 };
 
 syncBtn.onclick = async () => {
+  syncBtn.disabled = true;
   syncBtn.textContent = "⏳ Sincronizando...";
-  let syncedViaBackend = false;
-  if (auth.currentUser) {
-    try {
-      const token = await auth.currentUser.getIdToken();
-      window.__authedToken = token;
-      const res = await fetch("/api/sync", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: "Bearer " + token
-        },
-        body: JSON.stringify({})
-      });
-      const ct = res.headers.get("content-type") || "";
-      if (res.ok && ct.includes("application/json")) {
-        await loadPrivateData(auth.currentUser);
-        syncedViaBackend = true;
-      }
-    } catch {}
-  }
-
-  if (!syncedViaBackend) {
-    try {
-      const [ghRes, glRes] = await Promise.all([
-        fetch("https://api.github.com/users/viniciuscasagrande-creator/repos?sort=updated&per_page=100"),
-        fetch("https://gitlab.com/api/v4/users/ViniciusMurray/projects?order_by=last_activity_at&sort=desc&per_page=100")
-      ]);
-      const ghList = ghRes.ok ? await ghRes.json() : [];
-      const glList = glRes.ok ? await glRes.json() : [];
-      const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
-      const current = Array.isArray(window.__currentProjects) ? [...window.__currentProjects] : [];
-      const byId = new Map(current.map(p => [p.id, p]));
-
-      if (Array.isArray(ghList)) {
-        for (const r of ghList) {
-          const id = "github-" + r.id;
-          const hp = typeof r.homepage === "string" && r.homepage.startsWith("http") ? r.homepage.trim() : "";
-          const existing = byId.get(id) || current.find(p => norm(p.name) === norm(r.name) && p.source === "GitHub");
-          if (existing) {
-            if (hp) existing.deploy_url = hp;
-            if (existing.deploy_url) {
-              existing.state = "online";
-              existing.last_deploy_status = "READY";
-              if (existing.deploy_url.includes("vercel.app") && (!existing.vercel_accounts || existing.vercel_accounts.length === 0)) {
-                existing.vercel_accounts = ["DEVELOPDISKINGRESSOS-9897"];
-              }
-            }
-            existing.repo_url = r.html_url || existing.repo_url;
-            existing.last_commit_at = r.pushed_at || existing.last_commit_at;
-          } else {
-            const matchVercel = current.find(p => norm(p.name) === norm(r.name) && p.deploy_url);
-            const deployUrl = hp || (matchVercel ? matchVercel.deploy_url : "");
-            const newProj = {
-              id,
-              name: r.name,
-              description: r.description || "",
-              tech: r.language || "TypeScript",
-              source: "GitHub",
-              repo_url: r.html_url || "",
-              deploy_url: deployUrl,
-              state: deployUrl ? "online" : "dev",
-              visibility: "public",
-              is_pinned: false,
-              tags: Array.isArray(r.topics) ? r.topics.slice(0, 5) : [],
-              vercel_accounts: matchVercel ? (matchVercel.vercel_accounts || []) : (deployUrl.includes("vercel.app") ? ["DEVELOPDISKINGRESSOS-9897"] : []),
-              deployments: matchVercel ? (matchVercel.deployments || []) : [],
-              last_deploy_status: deployUrl ? "READY" : "",
-              last_commit_at: r.pushed_at || r.updated_at || new Date().toISOString(),
-              updated_at: new Date().toISOString()
-            };
-            current.push(newProj);
-            byId.set(id, newProj);
-          }
+  try {
+    if (!auth.currentUser) {
+      try {
+        await signInWithPopup(auth, new GoogleAuthProvider());
+      } catch (e) {
+        if (e?.code === "auth/popup-blocked" || e?.code === "auth/operation-not-supported-in-this-environment") {
+          await signInWithRedirect(auth, new GoogleAuthProvider());
+          return;
         }
+        syncBtn.textContent = "🔒 Entre como Admin";
+        alert("Faça login com sua conta Google Admin para sincronizar GitHub (públicos + privados) e as 2 contas Vercel.");
+        setTimeout(() => { syncBtn.textContent = "🚀 Sincronizar projetos"; syncBtn.disabled = false; }, 2200);
+        return;
       }
+    }
 
-      if (Array.isArray(glList)) {
-        for (const p of glList) {
-          const id = "gitlab-" + p.id;
-          const existing = byId.get(id);
-          const donor = current.find(other => norm(other.name) === norm(p.name) && other.deploy_url);
-          const deployUrl = (typeof p.website_url === "string" && p.website_url.startsWith("http") ? p.website_url.trim() : "") || (donor ? donor.deploy_url : "");
-          if (existing) {
-            if (deployUrl && !existing.deploy_url) existing.deploy_url = deployUrl;
-            if (existing.deploy_url) existing.state = "online";
-          } else {
-            const newProj = {
-              id,
-              name: p.name,
-              description: p.description || "",
-              tech: donor ? donor.tech : "TypeScript",
-              source: "GitLab",
-              repo_url: p.web_url || "",
-              deploy_url: deployUrl,
-              state: deployUrl ? "online" : "dev",
-              visibility: "public",
-              is_pinned: false,
-              tags: Array.isArray(p.topics) ? p.topics.slice(0, 5) : [],
-              vercel_accounts: donor ? (donor.vercel_accounts || []) : [],
-              deployments: donor ? (donor.deployments || []) : [],
-              last_deploy_status: deployUrl ? "READY" : "",
-              last_commit_at: p.last_activity_at || new Date().toISOString(),
-              updated_at: new Date().toISOString()
-            };
-            current.push(newProj);
-            byId.set(id, newProj);
-          }
-        }
-      }
+    const token = await auth.currentUser.getIdToken(true);
+    window.__authedToken = token;
+    const res = await fetch(window.__apiUrl("/api/sync"), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer " + token
+      },
+      body: JSON.stringify({})
+    });
+    const ct = res.headers.get("content-type") || "";
+    const data = ct.includes("application/json") ? await res.json() : null;
 
-      window.__setAuthedData(current, null);
-    } catch {}
+    if (!res.ok || !data) {
+      const errMsg = data?.error || ("Erro HTTP " + res.status + " ao contatar a API de sincronização.");
+      syncBtn.textContent = "⚠️ Falha na sincronização";
+      alert("Não foi possível sincronizar GitHub/Vercel: " + errMsg);
+      setTimeout(() => { syncBtn.textContent = "🚀 Sincronizar projetos"; syncBtn.disabled = false; }, 3000);
+      return;
+    }
+
+    const visibleOnly = Array.isArray(data.projects) ? data.projects.filter(p => !p.is_hidden) : null;
+    window.__setAuthedData(visibleOnly, null, data.logs);
+    await loadPrivateData(auth.currentUser);
+
+    const sr = data.syncResult || {};
+    const summary = "GH " + (sr.githubCount ?? 0) + " • VC " + (sr.vercelCount ?? 0) + " • GL " + (sr.gitlabCount ?? 0);
+    syncBtn.textContent = "✅ " + summary;
+    setTimeout(() => {
+      syncBtn.textContent = "🚀 Sincronizar projetos";
+      syncBtn.disabled = false;
+    }, 3500);
+  } catch (err) {
+    syncBtn.textContent = "⚠️ Erro de rede";
+    alert("Erro ao sincronizar com a API: " + (err?.message || err));
+    setTimeout(() => {
+      syncBtn.textContent = "🚀 Sincronizar projetos";
+      syncBtn.disabled = false;
+    }, 3000);
   }
-
-  syncBtn.textContent = "✅ Sincronizado!";
-  setTimeout(() => {
-    syncBtn.textContent = "🚀 Sincronizar projetos";
-  }, 2200);
 };
 </script>
 </body>

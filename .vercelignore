@@ -1,0 +1,17 @@
+android/
+backups/
+firebase-dist/
+firebase-public/
+.firebase/
+.git/
+.next/
+node_modules/
+DevCentral-3.0-mobile.apk
+DevCentral-3.0-mobile.apk.idsig
+public/DevCentral-3.0-mobile.apk
+aplicar_mobile.py
+scripts/
+*.tsbuildinfo
+.env
+.env.local
+.env.*.local
