@@ -83,23 +83,18 @@ export async function verifyFirebaseIdToken(
   };
 }
 
-// Fallback only while DEVCENTRAL_ADMIN_EMAILS is not set in the environment.
-// Once it is set in production, these defaults are ignored and can be removed.
-const DEFAULT_ADMIN_EMAILS = [
-  "develop.diskingressos@gmail.com",
-  "vinicius.casagrande@diskingressos.com.br",
-];
-
+// Admins come only from the environment; with nothing set, nobody is admin.
 function configuredAdminEmails(): string[] {
   const parse = (v?: string) =>
     (v || "")
       .split(",")
       .map((e) => e.trim().toLowerCase())
       .filter(Boolean);
-  const list = parse(process.env.DEVCENTRAL_ADMIN_EMAILS);
-  const base = list.length > 0 ? list : DEFAULT_ADMIN_EMAILS;
   // Legacy single-email variable stays additive, as before.
-  return [...parse(process.env.DEVCENTRAL_ADMIN_EMAIL), ...base];
+  return [
+    ...parse(process.env.DEVCENTRAL_ADMIN_EMAILS),
+    ...parse(process.env.DEVCENTRAL_ADMIN_EMAIL),
+  ];
 }
 
 export async function requireAdmin(
